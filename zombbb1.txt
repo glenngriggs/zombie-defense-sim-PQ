@@ -1,0 +1,510 @@
+// Project identifier: 9504853406CBAC39EE89AA3AD238AA12CA198043
+#include <algorithm>
+#include <getopt.h>
+#include <iostream>
+#include <string>
+#include <vector>
+#include <queue>
+#include <utility>
+#include <cstdint>
+#include "P2random.h"
+
+using namespace std;
+
+struct Options {
+    bool verbose = false;
+    bool stats = false;
+    uint32_t statsnum = 0;
+    bool median = false;
+};
+
+struct Zombie {
+    string name;
+    uint32_t distance;
+    uint32_t speed;
+    uint32_t health;
+    uint32_t rounds_active = 1;
+
+    uint32_t eta() const {
+        // Estimated Time of Arrival
+        return distance / speed;
+    }
+
+    // Compare for the shooting priority queue:
+    //   - Lower ETA => higher priority
+    //   - Tie-break on lower health => higher priority
+    //   - Tie-break on lexicographically smaller name => higher priority
+    struct Compare {
+        bool operator()(const Zombie* a, const Zombie* b) const {
+            if (a->eta() != b->eta()) {
+                return a->eta() > b->eta(); 
+            }
+            if (a->health != b->health) {
+                return a->health > b->health; 
+            }
+            return a->name > b->name;
+        }
+    };
+};
+
+struct Game {
+    // From header
+    uint32_t quiver_capacity = 0;
+    uint32_t random_seed = 0;
+    uint32_t max_rand_distance = 0, max_rand_speed = 0, max_rand_health = 0;
+
+    // PQ of zombies for shooting priority
+    priority_queue<Zombie*, vector<Zombie*>, Zombie::Compare> pq;
+
+    // Keep all zombies (so we can iterate in creation order for moves, and free them).
+    vector<Zombie*> all_zombies;
+
+    // Which zombies got killed, in order
+    vector<Zombie*> killOrder;
+
+    // Flags
+    bool verbose = false;
+    bool stats = false;
+    uint32_t statsnum = 0;
+    bool median = false;
+
+    // Current state
+    bool player_alive = true;
+    uint32_t current_round = 1;
+
+    // For median output, track destroyed times
+    priority_queue<uint32_t> lower_half; // Max-heap
+    priority_queue<uint32_t, vector<uint32_t>, greater<uint32_t>> upper_half; // Min-heap
+
+    // Insert a new destroyed time
+    void addDestroyedTime(uint32_t time) {
+        if (lower_half.empty() || time <= lower_half.top()) {
+            lower_half.push(time);
+        } else {
+            upper_half.push(time);
+        }
+        // Balance heaps
+        if (lower_half.size() > upper_half.size() + 1) {
+            upper_half.push(lower_half.top());
+            lower_half.pop();
+        } else if (upper_half.size() > lower_half.size()) {
+            lower_half.push(upper_half.top());
+            upper_half.pop();
+        }
+    }
+
+    // Return integer median
+    uint32_t getMedian() {
+        if (lower_half.empty()) return 0; // Safety if no destroyed zombies yet
+        if (lower_half.size() == upper_half.size()) {
+            // Even
+            return (lower_half.top() + upper_half.top()) / 2;
+        }
+        // Odd
+        return lower_half.top();
+    }
+
+    // Move every active zombie forward by its speed
+    void moveZombies() {
+        bool killerFound = false;
+        Zombie* killer = nullptr;
+    
+        vector<Zombie*> temp;  // Temporarily store modified zombies
+    
+        for (auto* z : all_zombies) {
+            if (z->health == 0) continue;
+    
+            uint32_t move_dist = min(z->distance, z->speed);
+            z->distance -= move_dist;
+            z->rounds_active++;
+    
+            if (verbose) {
+                cout << "Moved: " << z->name
+                     << " (distance: " << z->distance
+                     << ", speed: " << z->speed
+                     << ", health: " << z->health << ")\n";
+            }
+    
+            if (!killerFound && z->distance == 0) {
+                killerFound = true;
+                killer = z;
+            }
+    
+            temp.push_back(z); // Store updated zombies
+        }
+    
+        if (killerFound) {
+            cout << "DEFEAT IN ROUND " << current_round
+                 << "! " << killer->name << " ate your brains!\n";
+            player_alive = false;
+        }
+    
+        // Rebuild priority queue
+        while (!pq.empty()) pq.pop();  // Clear old heap
+        for (auto* z : temp) pq.push(z);  // Reinsert updated zombies
+    }
+    
+
+    // Shoot as many zombies as we can (up to quiver_capacity arrows)
+    void shootZombies() {
+        if (pq.empty()) return;
+
+        uint32_t arrows_left = quiver_capacity;
+        vector<Zombie*> survivors;
+
+        // Continue while we have arrows and the PQ is not empty
+        while (!pq.empty() && arrows_left > 0) {
+            Zombie* target = pq.top();
+            pq.pop();
+
+            // Might already be 0 from earlier this round
+            if (target->health == 0) {
+                // This means we popped a zombie that was destroyed in this same round.
+                // We must record kill, if not already. But to avoid double-inserting in killOrder,
+                // you can either check if we already inserted. For simplicity, just do this:
+                killOrder.push_back(target);
+                addDestroyedTime(target->rounds_active);
+                continue;
+            }
+
+            // Determine how many arrows to use on this target
+            uint32_t used = min(arrows_left, target->health);
+            target->health -= used;
+            arrows_left    -= used;
+
+            if (target->health == 0) {
+                // We destroyed it
+                killOrder.push_back(target);
+                addDestroyedTime(target->rounds_active);
+                if (verbose) {
+                    cout << "Destroyed: " << target->name
+                         << " (distance: " << target->distance
+                         << ", speed: " << target->speed
+                         << ", health: 0)\n";
+                }
+            } else {
+                // Survived => push back later
+                survivors.push_back(target);
+            }
+        }
+
+        // Re-push the survivors
+        for (auto* z : survivors) {
+            pq.push(z);
+        }
+    }
+
+    // Print stats after the game ends
+    void printStatistics() {
+        cout << "Zombies still active: "
+             << count_if(all_zombies.begin(), all_zombies.end(),
+                         [](Zombie* z){ return z->health > 0; })
+             << "\n";
+
+        // First zombies killed
+        cout << "First zombies killed:\n";
+        size_t limit = min<size_t>(statsnum, killOrder.size());
+        for (size_t i = 0; i < limit; i++) {
+            cout << killOrder[i]->name << " " << (i+1) << "\n";
+        }
+
+        // Last zombies killed
+        cout << "Last zombies killed:\n";
+        for (size_t i = killOrder.size(), label = limit; i > 0 && label > 0; ) {
+            --i;
+            cout << killOrder[i]->name << " " << label-- << "\n";
+        }
+
+        auto cmpMost = [](Zombie* a, Zombie* b) {
+            if (a->rounds_active != b->rounds_active)
+                return a->rounds_active < b->rounds_active;
+            return a->name > b->name;
+        };
+        
+        priority_queue<Zombie*, vector<Zombie*>, decltype(cmpMost)>
+            mostActivePQ(cmpMost);
+        
+        // Now PUSH each Zombie* individually:
+        for (Zombie* z : all_zombies) {
+            mostActivePQ.push(z);
+        }
+        
+        // then do your usual loop:
+        cout << "Most active zombies:\n";
+        for (size_t i = 0; i < statsnum && !mostActivePQ.empty(); i++) {
+            Zombie* topZ = mostActivePQ.top();
+            mostActivePQ.pop();
+            cout << topZ->name << " " << topZ->rounds_active << "\n";
+        }        
+
+        auto cmpLeast = [](Zombie* a, Zombie* b) {
+            if (a->rounds_active != b->rounds_active)
+                return a->rounds_active > b->rounds_active;
+            return a->name > b->name;
+        };
+        
+        priority_queue<Zombie*, vector<Zombie*>, decltype(cmpLeast)>
+            leastActivePQ(cmpLeast);
+        
+        for (Zombie* z : all_zombies) {
+            leastActivePQ.push(z);
+        }
+        
+        cout << "Least active zombies:\n";
+        for (size_t i = 0; i < statsnum && !leastActivePQ.empty(); i++) {
+            Zombie* topZ = leastActivePQ.top();
+            leastActivePQ.pop();
+            cout << topZ->name << " " << topZ->rounds_active << "\n";
+        }        
+    }
+};
+
+// ---------------------------------------------------------------------
+//  On-Demand Input
+// ---------------------------------------------------------------------
+
+// Read the single comment line + 5 header parameters
+void readHeader(Game &game) {
+    // Throw away first line (comment)
+    {
+        string commentLine;
+        getline(cin, commentLine);
+    }
+    // Now read the 5 fields (quiver-capacity, random-seed, max-rand-distance, speed, health)
+    string temp;
+    cin >> temp >> game.quiver_capacity;
+    cin >> temp >> game.random_seed;
+    cin >> temp >> game.max_rand_distance;
+    cin >> temp >> game.max_rand_speed;
+    cin >> temp >> game.max_rand_health;
+
+    P2random::initialize(game.random_seed,
+                         game.max_rand_distance,
+                         game.max_rand_speed,
+                         game.max_rand_health);
+}
+
+// Read exactly one round from cin if available
+// Return true on success, false if no more input
+bool readOneRound(uint32_t &round_number, vector<Zombie*> &zombies) {
+    zombies.clear();
+    string token;
+    // Skip until we see '---' or we run out of input
+    while (true) {
+        if (!(cin >> token)) {
+            return false; // no more input
+        }
+        if (token == "---") {
+            break;
+        }
+        // else ignore
+    }
+
+    // Now read the lines:
+    //   round: <roundNum>
+    //   random-zombies: <numRand>
+    //   named-zombies: <numNamed>
+    //   followed by <numNamed> lines
+    string temp;
+    uint32_t numRandom=0, numNamed=0;
+    cin >> temp >> round_number;    // "round:" <n>
+    cin >> temp >> numRandom;       // "random-zombies:" <n>
+    cin >> temp >> numNamed;        // "named-zombies:" <n>
+
+    zombies.reserve(numRandom + numNamed);
+
+    // Generate random zombies
+    for (uint32_t i = 0; i < numRandom; i++) {
+        string zName = P2random::getNextZombieName();
+        uint32_t dist = P2random::getNextZombieDistance();
+        uint32_t sp   = P2random::getNextZombieSpeed();
+        uint32_t hp   = P2random::getNextZombieHealth();
+        zombies.push_back(new Zombie{zName, dist, sp, hp});
+    }
+
+    // Read named zombies
+    for (uint32_t i = 0; i < numNamed; i++) {
+        string zName;
+        uint32_t dist, sp, hp;
+        cin >> zName >> temp >> dist >> temp >> sp >> temp >> hp;
+        zombies.push_back(new Zombie{zName, dist, sp, hp});
+    }
+
+    return true;
+}
+
+
+
+// ---------------------------------------------------------------------
+//  Command-Line Options
+// ---------------------------------------------------------------------
+void printHelp(const char *command) {
+    cout << "Usage: " << command << " [options] < inputfile\n";
+    cout << "Options:\n";
+    cout << "  -h, --help                Show this help message and exit\n";
+    cout << "  -m, --median              Show median data each round\n";
+    cout << "  -v, --verbose             Enable verbose output\n";
+    cout << "  -s, --statistics <num>    Display kill statistics\n";
+}
+
+void parseOptions(int argc, char **argv, Options &opts) {
+    static struct option long_opts[] = {
+        {"help", no_argument, nullptr, 'h'},
+        {"median", no_argument, nullptr, 'm'},
+        {"verbose", no_argument, nullptr, 'v'},
+        {"statistics", required_argument, nullptr, 's'},
+        {nullptr, 0, nullptr, '\0'}
+    };
+
+    int choice, index;
+    while ((choice = getopt_long(argc, argv, "hmvs:", long_opts, &index)) != -1) {
+        switch (choice) {
+            case 'h':
+                printHelp(argv[0]);
+                exit(0);
+            case 'm':
+                opts.median = true;
+                break;
+            case 'v':
+                opts.verbose = true;
+                break;
+            case 's':
+                opts.stats = true;
+                opts.statsnum = atoi(optarg);
+                break;
+            default:
+                cerr << "Unknown option\n";
+                exit(1);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+//  main()
+// ---------------------------------------------------------------------
+int main(int argc, char** argv) {
+    ios::sync_with_stdio(false);
+
+    // Parse cmd line
+    Options options;
+    parseOptions(argc, argv, options);
+
+    // Setup our game object
+    Game game;
+    game.verbose   = options.verbose;
+    game.median    = options.median;
+    game.stats     = options.stats;
+    game.statsnum  = options.statsnum;
+
+    // 1) Read the header
+    readHeader(game);
+
+    // 2) Attempt to read the first round from input
+    bool haveNextRound = false;
+    uint32_t nextRoundNumber = 0;
+    vector<Zombie*> nextRoundZombies;
+
+    haveNextRound = readOneRound(nextRoundNumber, nextRoundZombies);
+
+    // 3) Simulate, round by round
+    while (game.player_alive && 
+           (!game.pq.empty() || haveNextRound))
+    {
+        // If we've reached the next roundNumber, spawn new zombies
+        if (haveNextRound && nextRoundNumber == game.current_round) {
+            // Verbose creation
+            if (game.verbose) {
+                for (auto* z : nextRoundZombies) {
+                    cout << "Created: " << z->name
+                         << " (distance: " << z->distance
+                         << ", speed: " << z->speed
+                         << ", health: " << z->health << ")\n";
+                }
+            }
+            // Put them into all_zombies and the priority queue
+            for (auto* z : nextRoundZombies) {
+                game.all_zombies.push_back(z);
+                game.pq.push(z);
+            }
+            nextRoundZombies.clear();
+
+            // Read the next round (if any)
+            haveNextRound = readOneRound(nextRoundNumber, nextRoundZombies);
+        }
+
+        // Verbose
+        if (game.verbose) {
+            cout << "Round: " << game.current_round << "\n";
+        }
+
+        // Refill quiver => shootZombies will see game.quiver_capacity
+        // Move zombies
+        game.moveZombies();
+        if (!game.player_alive) {
+            // Lost
+            break;
+        }
+
+        // Shoot
+        game.shootZombies();
+
+        // If median => print after shooting
+        if (game.median && !game.killOrder.empty()) {
+            cout << "At the end of round " << game.current_round
+                 << ", the median zombie lifetime is " << game.getMedian() << "\n";
+        }
+
+        // Victory condition: if PQ empty and no more input => done
+        if (game.pq.empty() && !haveNextRound) {
+            if (!game.killOrder.empty()) {
+                // The last one destroyed
+                Zombie* last = game.killOrder.back();
+                cout << "VICTORY IN ROUND " << game.current_round
+                     << "! " << last->name << " was the last zombie.\n";
+            } else {
+                // No zombies created at all
+                cout << "VICTORY IN ROUND " << game.current_round
+                     << "! No zombies were created.\n";
+            }
+            break;
+        }
+
+        // Next round
+        game.current_round++;
+    }
+
+    // 4) If we exited the loop because we lost, we have already printed DEFEAT.
+    //    If we exited because we got victory, we printed it. 
+    //    If there's some weird partial scenario, we just do nothing extra.
+
+    // 5) If stats => print them
+    if (game.stats) {
+        game.printStatistics();
+    }
+
+    // 6) Cleanup: delete leftover zombies in nextRoundZombies
+    for (auto* z : nextRoundZombies) {
+        delete z;
+    }
+    nextRoundZombies.clear();
+
+    // Also delete everything still in PQ
+    while (!game.pq.empty()) {
+        auto* z = game.pq.top();
+        game.pq.pop();
+        delete z;
+    }
+
+    // Finally, delete all from all_zombies
+    // (Just ensure we aren’t double‐deleting. 
+    //  But since we only store each pointer once in all_zombies,
+    //  and haven't explicitly deleted them except in the PQ loop above,
+    //  we can do it, but it's safer to track. 
+    //  For simplicity, let's do it anyway.)
+    for (auto* z : game.all_zombies) {
+        delete z;
+    }
+    game.all_zombies.clear();
+
+    return 0;
+}

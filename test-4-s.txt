@@ -1,0 +1,28 @@
+# test-stats.txt
+quiver-capacity: 3
+random-seed: 42
+max-rand-distance: 10
+max-rand-speed: 5
+max-rand-health: 2
+
+---
+round: 1
+random-zombies: 2
+named-zombies: 3
+Zsmall1    distance: 2  speed: 2  health: 1
+Zmedium1   distance: 5  speed: 1  health: 2
+Zmedium2   distance: 10 speed: 5  health: 3
+
+---
+round: 3
+random-zombies: 2
+named-zombies: 2
+Zbig1      distance: 15 speed: 1  health: 6
+Zbig2      distance: 12 speed: 1  health: 7
+
+---
+round: 5
+random-zombies: 0
+named-zombies: 2
+Zgiant1    distance: 15 speed: 1  health: 9
+Zfinisher  distance: 18 speed: 1  health: 4

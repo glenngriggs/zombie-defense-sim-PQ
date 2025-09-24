@@ -1,0 +1,27 @@
+# high_median_test.txt
+quiver-capacity: 500
+random-seed: 42
+max-rand-distance: 100
+max-rand-speed: 10
+max-rand-health: 1
+
+---
+round: 1
+random-zombies: 0
+named-zombies: 3
+SmallA distance: 5 speed: 5 health: 1
+SmallB distance: 5 speed: 5 health: 1
+TankA  distance: 40 speed: 2 health: 900
+
+---
+round: 3
+random-zombies: 0
+named-zombies: 2
+SmallC distance: 5 speed: 5 health: 1
+TankB  distance: 41 speed: 2 health: 900
+
+---
+round: 5
+random-zombies: 0
+named-zombies: 1
+SmallD distance: 5 speed: 5 health: 1
