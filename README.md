@@ -1,4 +1,4 @@
-Zombie Defense Simulator
+## Zombie Defense Simulator
 
 A priority-queue–driven zombie survival simulator with optional verbose logs, running median of zombie lifetimes, and end-of-game statistics.
 
